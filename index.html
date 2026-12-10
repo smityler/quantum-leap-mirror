@@ -78,6 +78,17 @@
   /* full-screen stage (button or tap the picture) */
   #fsBar { display:none; position:fixed; z-index:30; top:calc(10px + env(safe-area-inset-top)); right:calc(10px + env(safe-area-inset-right)); gap:8px; }
   #fsBar button { flex:none; min-height:44px; background:rgba(14,15,19,0.72); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); border-color:rgba(255,255,255,0.25); }
+  /* touch layout: mirror first and as big as the screen allows, sliders tucked into Settings */
+  #setBtn { display:none; }
+  body.touch #setBtn { display:block; }
+  body.touch header { order:0; } body.touch #stage { order:1; } body.touch .controls { order:2; } body.touch .hint { order:3; }
+  body.touch #stage { max-width:none; width:min(100%, calc((100vh - 230px) * var(--ar,2.1667))); width:min(100%, calc((100dvh - 230px) * var(--ar,2.1667))); }
+  body.touch .controls, body.touch header, body.touch .hint { max-width:min(100%, 1100px); }
+  body.touch .sliders { display:none; }
+  body.touch.settingsOpen .sliders { display:grid; }
+  body.touch .controls { padding:10px; gap:10px; }
+  body.touch .status { padding-top:8px; }
+  body.touch header .sub { display:none; }
   body.immersive { padding:0; overflow:hidden; background:#000; }
   body.immersive > *:not(#stage):not(#fsBar) { display:none !important; }
   body.immersive #stage { position:fixed; inset:0; margin:auto; max-width:none; border:0; border-radius:0;
@@ -105,6 +116,7 @@
     <div class="row">
       <button id="startBtn" class="primary">Start experience</button>
       <button id="fsBtn" type="button">Full screen</button>
+      <button id="setBtn" type="button" aria-expanded="false">Settings</button>
       <label class="filebtn" for="videoInput">Use a different clip</label>
       <input type="file" id="videoInput" accept="video/*" />
     </div>
@@ -199,6 +211,12 @@
   if(qs.has("debug")) dbgToggle.checked=qs.get("debug")!=="0";
   else if(IS_TOUCH) dbgToggle.checked=false;          // debug readout clutters a tablet; ?debug=1 brings it back
   dbgEl.classList.toggle("hidden",!dbgToggle.checked);
+  if(IS_TOUCH){
+    document.body.classList.add("touch");
+    const setBtn=document.getElementById("setBtn");
+    setBtn.addEventListener("click",()=>{ const o=document.body.classList.toggle("settingsOpen"); setBtn.setAttribute("aria-expanded",String(o)); setBtn.textContent=o?"Hide settings":"Settings"; });
+    document.querySelector('label[for="videoInput"]').style.display="none";   // picking a clip is a desktop thing
+  }
   if(IS_TOUCH || location.protocol==="https:"){ document.getElementById("hintTouch").style.display=""; document.getElementById("hintDesk").style.display="none"; }
   // full screen: real Fullscreen API where it exists, plus a CSS layout that works everywhere (and in home-screen mode)
   const fsBtn=document.getElementById("fsBtn"), fsExit=document.getElementById("fsExit"), fsRestart=document.getElementById("fsRestart");
@@ -229,6 +247,9 @@
   // ---- three.js overlay (transparent canvas; draws the mask only) ----
   const renderer=new THREE.WebGLRenderer({canvas,alpha:true,antialias:true,premultipliedAlpha:true});
   renderer.setClearColor(0x000000,0); renderer.setClearAlpha(0);
+  let glLost=0;
+  canvas.addEventListener("webglcontextlost",e=>{ e.preventDefault(); glLost++; mirrorVid.style.opacity="1"; },false);
+  canvas.addEventListener("webglcontextrestored",()=>{ bgOn=false; },false);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   const scene=new THREE.Scene();
@@ -1178,9 +1199,10 @@
     }
   }
   const ringDx=new Float32Array(64), ringDy=new Float32Array(64);
+  let holdSeeks=0, seekSince=0;
   function holdCheck(){
     if(!running || mirrorVid.currentTime<CHAR_MESH.t1) return;
-    try{ if(!mirrorVid.paused) mirrorVid.pause(); if(!mirrorVid.seeking && mirrorVid.currentTime>CHAR_MESH.t1+0.02) mirrorVid.currentTime=CHAR_MESH.t1; }catch(_){}
+    try{ if(!mirrorVid.paused) mirrorVid.pause(); if(!mirrorVid.seeking && holdSeeks<2 && mirrorVid.currentTime>CHAR_MESH.t1+0.06){ holdSeeks++; mirrorVid.currentTime=CHAR_MESH.t1; } }catch(_){}
   }
   mirrorVid.addEventListener("timeupdate",()=>holdCheck());
   function placeMask(ch,amt){
@@ -1338,7 +1360,7 @@
       await webcam.play().catch(()=>{});
       await new Promise(r=>{ if(webcam.videoWidth) r(); else webcam.addEventListener("loadedmetadata",r,{once:true}); });
       lastCamTime=-1;
-      if(!videoLandmarker){ setStatus("Loading the face tracker…","live"); videoLandmarker=await makeLandmarker("VIDEO","GPU"); }
+      if(!videoLandmarker){ setStatus("Loading the face tracker…","live"); videoLandmarker=await makeLandmarker("VIDEO",qs.has("cpu")?"CPU":"GPU"); }
     }catch(e){
       console.error(e); const n=e&&e.name;
       if(n==="NotAllowedError"||n==="SecurityError") setStatus(IS_TOUCH?"Camera blocked — tap “aA” in the address bar › Website Settings › Camera › Allow, then reload":"Camera blocked — allow access and reload","error");
@@ -1353,7 +1375,7 @@
     if(document.visibilityState==="visible" && running && webcam.paused && camLive()) webcam.play().catch(()=>{});
   });
   startBtn.addEventListener("click",async()=>{
-    if(running){ resetNeutral(); zoom=1; try{ mirrorVid.currentTime=0; }catch(_){}; playMirror(); if(!camLive()) startCamera(); else webcam.play().catch(()=>{}); return; }
+    if(running){ holdSeeks=0; resetNeutral(); zoom=1; try{ mirrorVid.currentTime=0; }catch(_){}; playMirror(); if(!camLive()) startCamera(); else webcam.play().catch(()=>{}); return; }
     running=true; startBtn.textContent="Restart \u25B8"; placeholder.style.display="none";
     try{ mirrorVid.currentTime=0; }catch(_){}
     playMirror();                        // fire on the fresh click gesture
@@ -1415,7 +1437,9 @@
     if(mesh && running){
       const eyes=sampleTrack(clipTime());
       inWindow=!!eyes;
-      const settled=held && zoomSettled && !mirrorVid.seeking;
+      if(mirrorVid.seeking){ if(!seekSince) seekSince=tNow; } else seekSince=0;
+      const seekStuck=seekSince && tNow-seekSince>800;
+      const settled=held && zoomSettled && (!mirrorVid.seeking || seekStuck);
       takeover=settled ? Math.min(1,takeover+dtS/0.5) : (held?takeover:0);
       const amt=presence*(window.__noGate?1:takeover*takeover*(3-2*takeover));
       if(eyes && (userLm || presence>0)){ placeMask(eyes,amt); show=true; }
@@ -1433,7 +1457,8 @@
     }
     if(dbgToggle.checked){
       const err=mirrorVid.error?mirrorVid.error.code:0;
-      dbgEl.textContent=`mirror rs=${mirrorVid.readyState} paused=${mirrorVid.paused} t=${mirrorVid.currentTime.toFixed(1)} vw=${mirrorVid.videoWidth} err=${err}\ncam rs=${webcam.readyState} vw=${webcam.videoWidth||0} | char=${charReady?"ok":"no"} | face=${userLm?"yes":"no"} | ${inWindow?(show?"IN+face":"IN"):"out"}\ntrackers vid=${videoLandmarker?"y":"n"} skin=video | ${lastErr||"no errors"}\nMOUTH ${lipsOpen?"OPEN":"closed"}  lips ${lipRatio.toFixed(2)} rest ${gapBase.toFixed(2)} over ${lipOver.toFixed(2)} (opens >0.20, closes <0.10)  seal ${lipSeal.toFixed(2)}\nTONGUE ${tongueAmt.toFixed(2)}  red ${tongueRaw.toFixed(2)} base ${tongueBase.toFixed(2)} det ${tongueDet.toFixed(2)}  bs tongueOut ${(bsVal.tongueOut||0).toFixed(2)} jawOpen ${(bsVal.jawOpen||0).toFixed(2)}  shown ${cavityMat?cavityMat.uniforms.uOpen.value.toFixed(2):"-"}`;
+      dbgEl.textContent=`mirror rs=${mirrorVid.readyState} paused=${mirrorVid.paused} t=${mirrorVid.currentTime.toFixed(1)} vw=${mirrorVid.videoWidth} err=${err}\ncam rs=${webcam.readyState} vw=${webcam.videoWidth||0} | char=${charReady?"ok":"no"} | face=${userLm?"yes":"no"} | ${inWindow?(show?"IN+face":"IN"):"out"}\ntrackers vid=${videoLandmarker?"y":"n"} skin=video | ${lastErr||"no errors"}
+VIEW zoom ${zoom.toFixed(2)} bg ${bgOn?"gl":"video"} take ${takeover.toFixed(2)} pres ${presence.toFixed(2)} seek ${mirrorVid.seeking?"Y":"n"}/${holdSeeks} settled ${zoomSettled?"y":"n"} glLost ${glLost} scale ${prNow}\nMOUTH ${lipsOpen?"OPEN":"closed"}  lips ${lipRatio.toFixed(2)} rest ${gapBase.toFixed(2)} over ${lipOver.toFixed(2)} (opens >0.20, closes <0.10)  seal ${lipSeal.toFixed(2)}\nTONGUE ${tongueAmt.toFixed(2)}  red ${tongueRaw.toFixed(2)} base ${tongueBase.toFixed(2)} det ${tongueDet.toFixed(2)}  bs tongueOut ${(bsVal.tongueOut||0).toFixed(2)} jawOpen ${(bsVal.jawOpen||0).toFixed(2)}  shown ${cavityMat?cavityMat.uniforms.uOpen.value.toFixed(2):"-"}`;
     }
     adaptRes(dtS);
     renderer.render(scene,camera);
